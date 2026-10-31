@@ -61,6 +61,40 @@ module camera_test_gen_bd (
     output wire ext_trig,
     output wire [63:0] timestamp
 );
+    // Register both camera streams together at the BD boundary.
+    // AXIS has no TREADY, so there is exactly one clock of latency
+    // and no handshake/backpressure logic. Preserve data/last/trigger
+    // alignment even when the source runs at one word per clock.
+    wire [63:0] src_tdata, src_trg_tdata;
+    wire src_tvalid, src_tlast, src_trg_tvalid;
+    reg [63:0] out_tdata_q, out_trg_tdata_q;
+    reg out_tvalid_q, out_tlast_q, out_trg_tvalid_q;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            out_tdata_q      <= 64'd0;
+            out_tvalid_q     <= 1'b0;
+            out_tlast_q      <= 1'b0;
+            out_trg_tdata_q  <= 64'd0;
+            out_trg_tvalid_q <= 1'b0;
+        end else begin
+            out_tdata_q      <= src_tdata;
+            out_tvalid_q     <= src_tvalid;
+            out_tlast_q      <= src_tlast;
+            out_trg_tdata_q  <= src_trg_tdata;
+            out_trg_tvalid_q <= src_trg_tvalid;
+        end
+    end
+
+    assign m_axis_tdata      = out_tdata_q;
+    assign m_axis_tvalid     = out_tvalid_q;
+    assign m_axis_tlast      = out_tlast_q;
+    assign m_axis_trg_tdata  = out_trg_tdata_q;
+    assign m_axis_trg_tvalid = out_trg_tvalid_q;
+
+    // ext_trig is already registered by camera_gen_trigger. With this
+    // added stream stage it remains aligned with the generated event.
+    // timestamp remains the free-running clock counter (not event data).
     camera_test_gen u_gen (
         .clk(clk),.rst(rst),
         .s_axi_awaddr(s_axi_awaddr),.s_axi_awprot(s_axi_awprot),
@@ -72,10 +106,10 @@ module camera_test_gen_bd (
         .s_axi_arvalid(s_axi_arvalid),.s_axi_arready(s_axi_arready),
         .s_axi_rdata(s_axi_rdata),.s_axi_rresp(s_axi_rresp),
         .s_axi_rvalid(s_axi_rvalid),.s_axi_rready(s_axi_rready),
-        .m_axis_tdata(m_axis_tdata),.m_axis_tvalid(m_axis_tvalid),
-        .m_axis_tlast(m_axis_tlast),
-        .m_axis_trg_tdata(m_axis_trg_tdata),
-        .m_axis_trg_tvalid(m_axis_trg_tvalid),
+        .m_axis_tdata(src_tdata),.m_axis_tvalid(src_tvalid),
+        .m_axis_tlast(src_tlast),
+        .m_axis_trg_tdata(src_trg_tdata),
+        .m_axis_trg_tvalid(src_trg_tvalid),
         .ext_trig(ext_trig),.timestamp(timestamp)
     );
 endmodule

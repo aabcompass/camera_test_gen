@@ -7,7 +7,7 @@
 module tb_camera_test_gen_bd;
     reg clk=0, rst=1;
     always #2.5 clk=~clk;
-    reg [15:0] s_axi_awaddr=0, s_axi_araddr=0;
+    reg [31:0] s_axi_awaddr=0, s_axi_araddr=0;
     reg [2:0] s_axi_awprot=0, s_axi_arprot=0;
     reg s_axi_awvalid=0, s_axi_wvalid=0, s_axi_arvalid=0;
     reg [31:0] s_axi_wdata=0;

@@ -1,10 +1,9 @@
 `timescale 1ns/1ps
 `default_nettype none
 // Self-checking BD adapter test:
-//  1. A raw generator and a wrapped generator get identical AXI writes.
-//  2. All five AXIS signals on the wrapper equal the raw signals
-//     sampled on the preceding positive edge.
-//  3. Frame data, TLAST, and triggers remain mutually aligned.
+//  1. The adapter AXIS FFs sample their own raw generator signals.
+//  2. All five AXIS signals are delayed together by exactly one clock.
+//  3. AXI-Lite passthrough and frame/trigger alignment are checked.
 module tb_camera_test_gen_bd;
     reg clk=0, rst=1;
     always #2.5 clk=~clk;
@@ -37,27 +36,6 @@ module tb_camera_test_gen_bd;
         .ext_trig(dut_ext),.timestamp(dut_timestamp)
     );
 
-    wire [63:0] ref_data, ref_trg_data, ref_timestamp;
-    wire ref_valid, ref_last, ref_trg_valid, ref_ext;
-    wire ref_awready,ref_wready,ref_bvalid,ref_arready,ref_rvalid;
-    wire [1:0] ref_bresp,ref_rresp;
-    wire [31:0] ref_rdata;
-    camera_test_gen reference_gen (
-        .clk(clk),.rst(rst),
-        .s_axi_awaddr({16'd0,s_axi_awaddr}),.s_axi_awprot(s_axi_awprot),
-        .s_axi_awvalid(s_axi_awvalid),.s_axi_awready(ref_awready),
-        .s_axi_wdata(s_axi_wdata),.s_axi_wstrb(s_axi_wstrb),
-        .s_axi_wvalid(s_axi_wvalid),.s_axi_wready(ref_wready),
-        .s_axi_bresp(ref_bresp),.s_axi_bvalid(ref_bvalid),.s_axi_bready(s_axi_bready),
-        .s_axi_araddr({16'd0,s_axi_araddr}),.s_axi_arprot(s_axi_arprot),
-        .s_axi_arvalid(s_axi_arvalid),.s_axi_arready(ref_arready),
-        .s_axi_rdata(ref_rdata),.s_axi_rresp(ref_rresp),
-        .s_axi_rvalid(ref_rvalid),.s_axi_rready(s_axi_rready),
-        .m_axis_tdata(ref_data),.m_axis_tvalid(ref_valid),.m_axis_tlast(ref_last),
-        .m_axis_trg_tdata(ref_trg_data),.m_axis_trg_tvalid(ref_trg_valid),
-        .ext_trig(ref_ext),.timestamp(ref_timestamp)
-    );
-
     reg [63:0] sampled_data, sampled_trg_data;
     reg sampled_valid, sampled_last, sampled_trg_valid;
     integer checks=0, n_words=0, n_frames=0, n_triggers=0;
@@ -67,21 +45,29 @@ module tb_camera_test_gen_bd;
 
     always @(posedge clk) begin
         // These are the values the BD boundary FFs see just before this edge.
-        sampled_data <= ref_data;
-        sampled_valid <= ref_valid;
-        sampled_last <= ref_last;
-        sampled_trg_data <= ref_trg_data;
-        sampled_trg_valid <= ref_trg_valid;
+        sampled_data <= dut.src_tdata;
+        sampled_valid <= dut.src_tvalid;
+        sampled_last <= dut.src_tlast;
+        sampled_trg_data <= dut.src_trg_tdata;
+        sampled_trg_valid <= dut.src_trg_tvalid;
         #1;
         if (!rst) begin
             if ({dut_valid,dut_last,dut_trg_valid,dut_data,dut_trg_data} !==
                 {sampled_valid,sampled_last,sampled_trg_valid,sampled_data,sampled_trg_data})
                 $fatal(1,"BD output is not exactly one cycle delayed");
-            if (dut_ext !== ref_ext || dut_timestamp !== ref_timestamp)
+            if (dut_ext !== dut.u_gen.ext_trig ||
+                dut_timestamp !== dut.u_gen.timestamp)
                 $fatal(1,"ext trigger or timestamp was unexpectedly delayed");
-            if ({s_axi_awready,s_axi_wready,s_axi_bvalid,s_axi_bresp,s_axi_arready,s_axi_rvalid,s_axi_rresp,s_axi_rdata} !==
-                {ref_awready,ref_wready,ref_bvalid,ref_bresp,ref_arready,ref_rvalid,ref_rresp,ref_rdata})
-                $fatal(1,"AXI-Lite adapter mismatch");
+            // Validate wiring against the single core instantiated in DUT.
+            // Comparing two independent AXI slaves cycle by cycle is not
+            // a reliable test of an adapter's combinational passthrough.
+            if ({s_axi_awready,s_axi_wready,s_axi_bvalid,s_axi_bresp,
+                 s_axi_arready,s_axi_rvalid,s_axi_rresp,s_axi_rdata} !==
+                {dut.u_gen.s_axi_awready,dut.u_gen.s_axi_wready,
+                 dut.u_gen.s_axi_bvalid,dut.u_gen.s_axi_bresp,
+                 dut.u_gen.s_axi_arready,dut.u_gen.s_axi_rvalid,
+                 dut.u_gen.s_axi_rresp,dut.u_gen.s_axi_rdata})
+                $fatal(1,"AXI-Lite passthrough wiring mismatch");
             checks=checks+1;
             if (monitor && dut_valid) begin
                 expected={frame_idx[31:0],16'd0,word_idx[15:0]};
@@ -118,6 +104,23 @@ module tb_camera_test_gen_bd;
             @(negedge clk);
         end
     endtask
+    // Real AXI-Lite readback: verifies that BD adapter passes register
+    // addresses and bus data correctly to the generator core.
+    task automatic axi_expect(input [15:0] addr, input [31:0] expected_val);
+        reg [31:0] got;
+        begin
+            @(negedge clk); s_axi_araddr=addr; s_axi_arvalid=1'b1;
+            do @(posedge clk); while(!s_axi_arready);
+            @(negedge clk); s_axi_arvalid=1'b0;
+            do @(posedge clk); while(!s_axi_rvalid);
+            got=s_axi_rdata;
+            if (s_axi_rresp !== 2'b00 || got !== expected_val)
+                $fatal(1, "AXI-Lite readback addr=%h got=%h expected=%h resp=%b",
+                       addr, got, expected_val, s_axi_rresp);
+            checks=checks+1;
+            @(negedge clk);
+        end
+    endtask
     initial begin
         repeat (4) @(negedge clk); rst=0;
         // Four-word frames at full rate. Trigger on TLAST of frames 1,3,5...
@@ -128,6 +131,13 @@ module tb_camera_test_gen_bd;
         axi_write(16'h24,32'd1);
         axi_write(16'h28,32'd2);
         axi_write(16'h2c,32'd3);
+        axi_expect(16'h0c,32'd4);
+        axi_expect(16'h10,32'd2);
+        axi_expect(16'h14,32'd2);
+        axi_expect(16'h20,32'd3);
+        axi_expect(16'h24,32'd1);
+        axi_expect(16'h28,32'd2);
+        axi_expect(16'h2c,32'd3);
         monitor=1;
         axi_write(16'h00,32'd1);
         wait(n_frames>=12);

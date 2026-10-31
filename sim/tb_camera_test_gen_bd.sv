@@ -12,7 +12,7 @@ module tb_camera_test_gen_bd;
     reg s_axi_awvalid=0, s_axi_wvalid=0, s_axi_arvalid=0;
     reg [31:0] s_axi_wdata=0;
     reg [3:0] s_axi_wstrb=4'hf;
-    reg s_axi_bready=1, s_axi_rready=1;
+    reg s_axi_bready=0, s_axi_rready=0;
     wire s_axi_awready, s_axi_wready, s_axi_bvalid;
     wire [1:0] s_axi_bresp, s_axi_rresp;
     wire [31:0] s_axi_rdata;
@@ -100,8 +100,13 @@ module tb_camera_test_gen_bd;
             do @(posedge clk); while(!s_axi_wready);
             @(negedge clk); s_axi_wvalid=1'b0;
             do @(posedge clk); while(!s_axi_bvalid);
-            if(s_axi_bresp!==2'b00) $fatal(1,"AXI write failed addr=%h",addr);
+            // Hold the response until sampled, then acknowledge it.
             @(negedge clk);
+            if(s_axi_bresp!==2'b00)
+                $fatal(1,"AXI write addr=%h BRESP=%b latched_AW=%h",
+                       addr,s_axi_bresp,dut.u_gen.u_regs.awaddr_q);
+            s_axi_bready=1'b1;
+            @(negedge clk); s_axi_bready=1'b0;
         end
     endtask
     // Real AXI-Lite readback: verifies that BD adapter passes register
@@ -113,12 +118,15 @@ module tb_camera_test_gen_bd;
             do @(posedge clk); while(!s_axi_arready);
             @(negedge clk); s_axi_arvalid=1'b0;
             do @(posedge clk); while(!s_axi_rvalid);
+            // RREADY=0 guarantees stable RDATA/RRESP while checking.
+            @(negedge clk);
             got=s_axi_rdata;
             if (s_axi_rresp !== 2'b00 || got !== expected_val)
                 $fatal(1, "AXI-Lite readback addr=%h got=%h expected=%h resp=%b",
                        addr, got, expected_val, s_axi_rresp);
+            s_axi_rready=1'b1;
+            @(negedge clk); s_axi_rready=1'b0;
             checks=checks+1;
-            @(negedge clk);
         end
     endtask
     initial begin

@@ -1,0 +1,18 @@
+# Vivado generated
+.Xil/
+*.cache/
+*.runs/
+*.sim/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.jou
+*.log
+*.str
+*.bit
+*.dcp
+*.wdb
+build/
+# Editors
+*~
+*.swp
